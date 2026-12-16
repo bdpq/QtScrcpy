@@ -131,6 +131,11 @@ set(LINK_LIBS
     Qt${QT_DESIRED_VERSION}::Multimedia
 )
 
+# MinGW 不会处理 MSVC 的 #pragma comment(lib, ...)，需显式链接系统库
+if(WIN32 AND NOT MSVC)
+    list(APPEND LINK_LIBS dwmapi)
+endif()
+
 if (QT_DESIRED_VERSION MATCHES 6)
     # list(APPEND LINK_LIBS Qt${QT_DESIRED_VERSION}::Core5Compat)
     list(APPEND LINK_LIBS Qt${QT_DESIRED_VERSION}::GuiPrivate)
@@ -186,6 +191,10 @@ set(QC_UI_SOURCES
     ui/encoderpreset.cpp
     ui/presetconfigdialog.h
     ui/presetconfigdialog.cpp
+    ui/appmanagerdialog.h
+    ui/appmanagerdialog.cpp
+    ui/folderpushdialog.h
+    ui/folderpushdialog.cpp
     render/qyuvopenglwidget.h
     render/qyuvopenglwidget.cpp
 )
@@ -202,6 +211,8 @@ source_group(groupcontroller FILES ${QC_GROUP_CONTROLLER})
 set(QC_UTIL_SOURCES
     util/config.h
     util/config.cpp
+    util/lanscanner.h
+    util/lanscanner.cpp
     util/mousetap/mousetap.h
     util/mousetap/mousetap.cpp
     util/singleinstance.h
@@ -249,15 +260,35 @@ set(QC_MAIN_SOURCES
 # plantform file
 if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
     # Define VERSION macros for .rc file
+    # 注意：必须先展开成变量再传给 add_compile_definitions，
+    # 否则同一次调用中 ${VERSION_MAJOR} 等尚未赋值，VERSION_RC_STR 会变成 ".."
+    set(VERSION_MAJOR_NUM ${PROJECT_VERSION_MAJOR})
+    set(VERSION_MINOR_NUM ${PROJECT_VERSION_MINOR})
+    set(VERSION_PATCH_NUM ${PROJECT_VERSION_PATCH})
+    set(VERSION_RC_FULL "${VERSION_MAJOR_NUM}.${VERSION_MINOR_NUM}.${VERSION_PATCH_NUM}")
     add_compile_definitions(
-        VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
-        VERSION_MINOR=${PROJECT_VERSION_MINOR}
-        VERSION_PATCH=${PROJECT_VERSION_PATCH}
-        VERSION_RC_STR="${VERSION_MAJOR}.${VERSION_MINOR}.${VERSION_PATCH}"
+        VERSION_MAJOR=${VERSION_MAJOR_NUM}
+        VERSION_MINOR=${VERSION_MINOR_NUM}
+        VERSION_PATCH=${VERSION_PATCH_NUM}
+        VERSION_RC_STR="${VERSION_RC_FULL}"
     )
-    set(QC_PLANTFORM_SOURCES
-        "${CMAKE_CURRENT_SOURCE_DIR}/res/${PROJECT_NAME}.rc"
-    )
+    if(MINGW)
+        # windres 不支持由宏拼出的 FILEVERSION 四元组和带引号的宏字符串，
+        # 用 configure_file 生成字面量版本资源
+        file(TO_CMAKE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/res/${PROJECT_NAME}.ico" QC_ICON_PATH)
+        configure_file(
+            "${CMAKE_CURRENT_SOURCE_DIR}/res/${PROJECT_NAME}_mingw.rc.in"
+            "${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME}_mingw.rc"
+            @ONLY
+        )
+        set(QC_PLANTFORM_SOURCES
+            "${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME}_mingw.rc"
+        )
+    else()
+        set(QC_PLANTFORM_SOURCES
+            "${CMAKE_CURRENT_SOURCE_DIR}/res/${PROJECT_NAME}.rc"
+        )
+    endif()
 endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     # Step 1. add icns to source file, for MACOSX_PACKAGE_LOCATION copy

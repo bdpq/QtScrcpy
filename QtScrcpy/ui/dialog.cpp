@@ -1,4 +1,4 @@
-﻿#include <QDebug>
+#include <QDebug>
 #include <QAbstractItemView>
 #include <QDesktopServices>
 #include <QCheckBox>
@@ -9,6 +9,7 @@
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QGroupBox>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QGuiApplication>
 #include <QKeyEvent>
@@ -32,8 +33,12 @@
 
 #include "config.h"
 #include "dialog.h"
+#include "embeddedres.h"
+#include "diaglog.h"
 #include "ui_dialog.h"
 #include "videoform.h"
+#include "appmanagerdialog.h"
+#include "folderpushdialog.h"
 #include "../groupcontroller/groupcontroller.h"
 
 #ifdef Q_OS_WIN32
@@ -129,6 +134,30 @@ Dialog::Dialog(QWidget *parent) : QWidget(parent), ui(new Ui::Widget)
         m_autoUpdatetimer.start(5000);
     }
 
+    // Wi-Fi 掉线自动重连：设备从 adb devices 里消失时，自动 adb connect 回连
+    m_reconnectTimer.setInterval(6000);
+    connect(&m_reconnectTimer, &QTimer::timeout, this, &Dialog::tryReconnectWifi);
+    connect(&m_reconnectAdb, &qsc::AdbProcess::adbProcessResult, this,
+            [this](qsc::AdbProcess::ADB_EXEC_RESULT processResult) {
+                if (qsc::AdbProcess::AER_SUCCESS_EXEC == processResult) {
+                    const QString out = m_reconnectAdb.getStdOut().trimmed();
+                    if (!out.isEmpty()) {
+                        outLog(QString("auto reconnect: %1").arg(out), false);
+                    }
+                    if (out.contains("connected", Qt::CaseInsensitive)) {
+                        m_pendingReconnect.clear();
+                        m_reconnectAttempt = 0;
+                        m_reconnectTimer.stop();
+                        if (!m_adb.isRuning()) {
+                            on_updateDevice_clicked();
+                        }
+                    }
+                } else if (qsc::AdbProcess::AER_ERROR_EXEC == processResult) {
+                    outLog(QString("auto reconnect failed: %1").arg(m_reconnectAdb.getErrorOut().trimmed()),
+                           false);
+                }
+            });
+
     connect(&m_adb, &qsc::AdbProcess::adbProcessResult, this, [this](qsc::AdbProcess::ADB_EXEC_RESULT processResult) {
         QString log = "";
         bool newLine = true;
@@ -148,18 +177,61 @@ Dialog::Dialog(QWidget *parent) : QWidget(parent), ui(new Ui::Widget)
             }
             break;
         case qsc::AdbProcess::AER_ERROR_MISSING_BINARY:
-            log = "adb not found";
+            log = "error: adb not found. Put adb.exe next to QtScrcpy.exe, "
+                  "or set a custom adb path in Advanced Config.";
             break;
         case qsc::AdbProcess::AER_SUCCESS_EXEC:
             //log = m_adb.getStdOut();
             if (args.contains("devices")) {
                 QStringList devices = m_adb.getDevicesSerialFromStdOut();
+                qsc::diagLog(QStringLiteral("POLL"),
+                             QStringLiteral("adb devices -> [%1] | err=[%2]")
+                                 .arg(devices.join(","), m_adb.getErrorOut().trimmed()));
+
+                // 检测已连过的无线设备是否掉线，掉线则排入自动重连队列
+                QStringList currentWifi;
+                for (const QString &serial : devices) {
+                    if (isWifiSerial(serial)) {
+                        currentWifi << serial;
+                    }
+                }
+                for (const QString &serial : m_knownWifiSerials) {
+                    if (!currentWifi.contains(serial) && !m_pendingReconnect.contains(serial)) {
+                        m_pendingReconnect << serial;
+                        qsc::diagLog(QStringLiteral("POLL"),
+                                     QStringLiteral("wifi serial disappeared from adb devices: %1").arg(serial));
+                        outLog(QString("wifi device dropped: %1 (auto reconnect...)").arg(serial), false);
+                    }
+                }
+                m_knownWifiSerials = currentWifi;
+                if (!m_pendingReconnect.isEmpty() && !m_reconnectTimer.isActive()) {
+                    m_reconnectAttempt = 0;
+                    m_reconnectTimer.start();
+                }
+
                 ui->serialBox->clear();
                 ui->connectedPhoneList->clear();
                 for (auto &item : devices) {
                     ui->serialBox->addItem(item);
                     ui->connectedPhoneList->addItem(Config::getInstance().getNickName(item) + "-" + item);
                 }
+            } else if (args.contains("connect")) {
+                // 手动无线连接的结果直接反馈，不再静默
+                const QString out = m_adb.getStdOut().trimmed();
+                if (!out.isEmpty()) {
+                    outLog(out, false);
+                }
+                if (out.contains("connected", Qt::CaseInsensitive)) {
+                    m_pendingReconnect.clear();
+                    m_reconnectAttempt = 0;
+                    m_reconnectTimer.stop();
+                } else {
+                    const QString err = m_adb.getErrorOut().trimmed();
+                    outLog(QString("wireless connect failed: %1")
+                               .arg(err.isEmpty() ? (out.isEmpty() ? QString("no output") : out) : err),
+                           false);
+                }
+                on_updateDevice_clicked();
             } else if (args.contains("show") && args.contains("wlan0")) {
                 QString ip = m_adb.getDeviceIPFromStdOut();
                 if (ip.isEmpty()) {
@@ -189,6 +261,11 @@ Dialog::Dialog(QWidget *parent) : QWidget(parent), ui(new Ui::Widget)
         }
     });
 
+    // 局域网扫描信号
+    connect(&m_lanScanner, &LanScanner::deviceFound, this, &Dialog::onLanDeviceFound);
+    connect(&m_lanScanner, &LanScanner::progress, this, &Dialog::onLanScanProgress);
+    connect(&m_lanScanner, &LanScanner::finished, this, &Dialog::onLanScanFinished);
+
     m_hideIcon = new QSystemTrayIcon(this);
     m_hideIcon->setIcon(QIcon(":/image/tray/logo.png"));
     m_menu = new QMenu(this);
@@ -202,6 +279,7 @@ Dialog::Dialog(QWidget *parent) : QWidget(parent), ui(new Ui::Widget)
     m_hideIcon->show();
     connect(m_showWindow, &QAction::triggered, this, &Dialog::show);
     connect(m_quit, &QAction::triggered, this, [this]() {
+        m_quitting = true;
         m_hideIcon->hide();
         qApp->quit();
     });
@@ -358,6 +436,108 @@ void Dialog::initUI()
     ui->verticalLayout_5->setStretch(3, 0);
     ui->verticalLayout_4->setStretch(2, 1);
     ui->verticalLayout_6->setStretch(0, 1);
+
+    initFileToolUi();
+}
+
+void Dialog::initFileToolUi()
+{
+    // 文件/应用工具条：单文件推送、文件夹递归推送、安装 APK、应用管理
+    // 不套分组框，四个按钮排成一行，插到 USB 区 “install sndcpy / start audio / stop audio” 那一行的下面
+    QWidget *fileGroup = new QWidget(ui->usbGroupBox);
+    QHBoxLayout *fileLayout = new QHBoxLayout(fileGroup);
+    fileLayout->setContentsMargins(0, 0, 0, 0);
+    fileLayout->setSpacing(4);
+
+    QPushButton *pushFileBtn = new QPushButton(tr("push file"), fileGroup);
+    QPushButton *pushFolderBtn = new QPushButton(tr("push folder"), fileGroup);
+    QPushButton *installApkBtn = new QPushButton(tr("install APK"), fileGroup);
+    QPushButton *appManagerBtn = new QPushButton(tr("app manager"), fileGroup);
+    pushFileBtn->setToolTip(tr("Push a single file to the device, with progress and cancel"));
+    pushFolderBtn->setToolTip(tr("Recursively push a local folder to the device, with progress and cancel"));
+    installApkBtn->setToolTip(tr("Install one or more APK files on the selected device"));
+    appManagerBtn->setToolTip(tr("List installed apps, uninstall or install"));
+
+    fileLayout->addWidget(pushFileBtn);
+    fileLayout->addWidget(pushFolderBtn);
+    fileLayout->addWidget(installApkBtn);
+    fileLayout->addWidget(appManagerBtn);
+
+    // 插到 USB 区分组框内部，紧随 “install sndcpy / start audio / stop audio” 那一行
+    QVBoxLayout *usbLayout = qobject_cast<QVBoxLayout *>(ui->usbGroupBox->layout());
+    if (usbLayout) {
+        const int anchor = ui->usbWidget3 ? usbLayout->indexOf(ui->usbWidget3) : -1;
+        usbLayout->insertWidget(anchor < 0 ? usbLayout->count() : anchor + 1, fileGroup);
+        for (int i = 0; i < usbLayout->count(); ++i) {
+            usbLayout->setStretch(i, 0);
+        }
+    } else {
+        const int wifiIndex = ui->verticalLayout_5->indexOf(ui->wirelessGroupBox);
+        ui->verticalLayout_5->insertWidget(wifiIndex < 0 ? ui->verticalLayout_5->count() : wifiIndex + 1, fileGroup);
+        // 重新分配拉伸：只有日志区占据多余空间
+        for (int i = 0; i < ui->verticalLayout_5->count(); ++i) {
+            ui->verticalLayout_5->setStretch(i, 0);
+        }
+    }
+    const int logIndex = ui->verticalLayout_5->indexOf(ui->outEdit);
+    if (logIndex >= 0) {
+        ui->verticalLayout_5->setStretch(logIndex, 1);
+    }
+
+    connect(pushFileBtn, &QPushButton::clicked, this, &Dialog::on_pushFileBtn_clicked);
+    connect(pushFolderBtn, &QPushButton::clicked, this, &Dialog::on_pushFolderBtn_clicked);
+    connect(installApkBtn, &QPushButton::clicked, this, &Dialog::on_installApkBtn_clicked);
+    connect(appManagerBtn, &QPushButton::clicked, this, &Dialog::on_appManagerBtn_clicked);
+}
+
+QString Dialog::currentSerial() const
+{
+    return ui->serialBox->currentText().trimmed();
+}
+
+void Dialog::on_pushFileBtn_clicked()
+{
+    const QString serial = currentSerial();
+    if (serial.isEmpty()) {
+        outLog("error: no device selected");
+        return;
+    }
+    FolderPushDialog dialog(serial, FolderPushDialog::FileMode, this);
+    dialog.exec();
+}
+
+void Dialog::on_pushFolderBtn_clicked()
+{
+    const QString serial = currentSerial();
+    if (serial.isEmpty()) {
+        outLog("error: no device selected");
+        return;
+    }
+    FolderPushDialog dialog(serial, FolderPushDialog::FolderMode, this);
+    dialog.exec();
+}
+
+void Dialog::on_installApkBtn_clicked()
+{
+    const QString serial = currentSerial();
+    if (serial.isEmpty()) {
+        outLog("error: no device selected");
+        return;
+    }
+    AppManagerDialog dialog(serial, this);
+    dialog.startInstall();
+    dialog.exec();
+}
+
+void Dialog::on_appManagerBtn_clicked()
+{
+    const QString serial = currentSerial();
+    if (serial.isEmpty()) {
+        outLog("error: no device selected");
+        return;
+    }
+    AppManagerDialog dialog(serial, this);
+    dialog.exec();
 }
 
 void Dialog::initAdvancedDisplayUi()
@@ -768,6 +948,7 @@ void Dialog::bringToFront()
 void Dialog::closeEvent(QCloseEvent *event)
 {
     if (ui->quitOnCloseCheck->isChecked()) {
+        m_quitting = true;
         // The user opted out of the system tray: closing the window quits the app.
         // Ignore the event (instead of accepting it) so WA_DeleteOnClose does not
         // delete this dialog here; main() deletes it after the event loop returns.
@@ -1123,7 +1304,9 @@ void Dialog::refreshApps()
 
 void Dialog::on_stopServerBtn_clicked()
 {
-    if (qsc::IDeviceManage::getInstance().disconnectDevice(ui->serialBox->currentText().trimmed())) {
+    const QString serial = ui->serialBox->currentText().trimmed();
+    markUserStop(serial);
+    if (qsc::IDeviceManage::getInstance().disconnectDevice(serial)) {
         outLog("stop server");
     }
 }
@@ -1133,21 +1316,20 @@ void Dialog::on_wirelessConnectBtn_clicked()
     if (checkAdbRun()) {
         return;
     }
+
     QString addr = ui->deviceIpEdt->currentText().trimmed();
     if (addr.isEmpty()) {
-        outLog("error: device ip is null", false);
+        outLog("error: device ip is empty. Fill in the phone IP (e.g. 192.168.5.106), "
+               "or click 'scan LAN' / 'get IP' with USB connected.",
+               false);
+        ui->deviceIpEdt->setFocus();
         return;
     }
 
-    if (!ui->devicePortEdt->currentText().isEmpty()) {
+    // 端口为空时回落 5555，不再直接报错退出
+    if (!addr.contains(':')) {
         addr += ":";
-        addr += ui->devicePortEdt->currentText().trimmed();
-    } else if (!ui->devicePortEdt->lineEdit()->placeholderText().isEmpty()) {
-        addr += ":";
-        addr += ui->devicePortEdt->lineEdit()->placeholderText().trimmed();
-    } else {
-        outLog("error: device port is null", false);
-        return;
+        addr += wifiPortOrDefault();
     }
 
     // 保存IP历史记录 - 只保存IP部分,不包含端口
@@ -1155,18 +1337,81 @@ void Dialog::on_wirelessConnectBtn_clicked()
     if (!ip.isEmpty()) {
         saveIpHistory(ip);
     }
-    
+
     // 保存端口历史记录
     QString port = addr.split(":").last();
     if (!port.isEmpty() && port != ip) {
         savePortHistory(port);
     }
 
-    outLog("wireless connect...", false);
+    outLog(QString("wireless connect %1 ...").arg(addr), false);
     QStringList adbArgs;
     adbArgs << "connect";
     adbArgs << addr;
     m_adb.execute("", adbArgs);
+}
+
+void Dialog::on_scanLanBtn_clicked()
+{
+    if (checkAdbRun()) {
+        return;
+    }
+    if (m_lanScanner.isScanning()) {
+        m_lanScanner.stop();
+        ui->scanLanBtn->setText("scan LAN");
+        return;
+    }
+
+    quint16 port = 5555;
+    if (!ui->devicePortEdt->currentText().trimmed().isEmpty()) {
+        bool ok = false;
+        quint16 p = ui->devicePortEdt->currentText().trimmed().toUShort(&ok);
+        if (ok && p > 0) {
+            port = p;
+        }
+    }
+
+    outLog(QString("scanning LAN on port %1...").arg(port), false);
+    ui->scanLanBtn->setText("stop scan");
+    m_lanScanner.start(port);
+}
+
+void Dialog::onLanDeviceFound(const QString &ip)
+{
+    outLog(QString("  found: %1").arg(ip), false);
+    // 立即回填到 IP 框，方便用户直接连接
+    if (ui->deviceIpEdt->findText(ip) < 0) {
+        ui->deviceIpEdt->addItem(ip);
+    }
+}
+
+void Dialog::onLanScanProgress(int scanned, int total)
+{
+    if (total > 0 && scanned % 50 == 0) {
+        outLog(QString("  scanned %1/%2...").arg(scanned).arg(total), false);
+    }
+}
+
+void Dialog::onLanScanFinished(const QStringList &ips)
+{
+    ui->scanLanBtn->setText("scan LAN");
+
+    // 将扫描结果合并进 IP 历史（不覆盖顺序，扫描结果追加在后面）
+    for (const QString &ip : ips) {
+        if (!Config::getInstance().getIpHistory().contains(ip)) {
+            Config::getInstance().saveIpHistory(ip);
+        }
+    }
+    loadIpHistory();
+
+    if (ips.isEmpty()) {
+        outLog("scan finished: no device found. Make sure USB debugging + wireless debugging (adb tcpip) is enabled.", false);
+    } else {
+        outLog(QString("scan finished: %1 device(s) found.").arg(ips.size()), false);
+        if (ui->deviceIpEdt->currentText().trimmed().isEmpty()) {
+            ui->deviceIpEdt->setCurrentText(ips.first());
+        }
+    }
 }
 
 void Dialog::on_startAdbdBtn_clicked()
@@ -1211,6 +1456,49 @@ bool Dialog::checkAdbRun()
         outLog("wait for the end of the current command to run");
     }
     return m_adb.isRuning();
+}
+
+bool Dialog::isWifiSerial(const QString &serial)
+{
+    static const QRegularExpression re("^\\d{1,3}(\\.\\d{1,3}){3}:\\d{1,5}$");
+    return re.match(serial).hasMatch();
+}
+
+QString Dialog::wifiPortOrDefault() const
+{
+    QString port = ui->devicePortEdt->currentText().trimmed();
+    if (port.isEmpty() && ui->devicePortEdt->lineEdit()) {
+        port = ui->devicePortEdt->lineEdit()->placeholderText().trimmed();
+    }
+    if (port.isEmpty()) {
+        port = "5555";
+    }
+    return port;
+}
+
+void Dialog::tryReconnectWifi()
+{
+    if (m_pendingReconnect.isEmpty()) {
+        m_reconnectTimer.stop();
+        return;
+    }
+    if (m_reconnectAdb.isRuning()) {
+        return;
+    }
+    if (m_reconnectAttempt >= 20) {
+        outLog(QString("auto reconnect: give up after %1 attempts (%2). Check phone Wi-Fi / adb tcpip.")
+                   .arg(m_reconnectAttempt)
+                   .arg(m_pendingReconnect.join(", ")),
+               false);
+        m_pendingReconnect.clear();
+        m_reconnectTimer.stop();
+        return;
+    }
+
+    const QString serial = m_pendingReconnect.first();
+    m_reconnectAttempt++;
+    outLog(QString("auto reconnect (%1/20): adb connect %2").arg(m_reconnectAttempt).arg(serial), false);
+    m_reconnectAdb.execute("", QStringList() << "connect" << serial);
 }
 
 void Dialog::on_getIPBtn_clicked()
@@ -1299,22 +1587,109 @@ void Dialog::onDeviceConnected(bool success, const QString &serial, const QStrin
 #endif
 
     GroupController::instance().addDevice(serial);
+
+    // 投屏稳定跑满 20 秒就说明这次恢复是有效的，把自愈计数清零，
+    // 避免长期使用中（每次锁屏/解锁各断一次）几次之后就永久放弃。
+    QTimer::singleShot(20000, this, [this, serial]() {
+        if (m_healAttempts.remove(serial) > 0) {
+            qsc::diagLog(QStringLiteral("HEAL"),
+                         QStringLiteral("mirror stable 20s for %1, heal counter reset").arg(serial));
+        }
+    });
 }
 
 void Dialog::onDeviceDisconnected(QString serial)
 {
+    const int reason = qsc::IDeviceManage::getInstance().lastDisconnectReason(serial);
+    qsc::diagLog(QStringLiteral("UI"),
+                 QStringLiteral("onDeviceDisconnected: closing mirror window for %1 (reason=%2)")
+                     .arg(serial)
+                     .arg(reason));
     GroupController::instance().removeDevice(serial);
     auto device = qsc::IDeviceManage::getInstance().getDevice(serial);
-    if (!device) {
+    if (device) {
+        auto data = device->getUserData();
+        if (data) {
+            VideoForm* vf = static_cast<VideoForm*>(data);
+            device->deRegisterDeviceObserver(vf);
+            vf->close();
+            vf->deleteLater();
+        }
+    }
+
+    // 手机端自己退出（锁屏/解锁导致 scrcpy server 结束）时自动恢复投屏；
+    // 用户主动停止、或者不是“手机端退出”的断开，不介入。
+    const bool phoneSideExit = reason == qsc::DISCONNECT_REASON_VIDEO_EOF
+            || reason == qsc::DISCONNECT_REASON_SERVER_STOPPED;
+    if (m_quitting || m_userStopSerials.remove(serial) > 0) {
+        m_healAttempts.remove(serial);
         return;
     }
-    auto data = device->getUserData();
-    if (data) {
-        VideoForm* vf = static_cast<VideoForm*>(data);
-        qsc::IDeviceManage::getInstance().getDevice(serial)->deRegisterDeviceObserver(vf);
-        vf->close();
-        vf->deleteLater();
+    if (!phoneSideExit || !isWifiSerial(serial)) {
+        if (!phoneSideExit) {
+            m_healAttempts.remove(serial);
+        }
+        return;
     }
+    scheduleAutoHeal(serial);
+}
+
+void Dialog::markUserStop(const QString &serial)
+{
+    if (!serial.isEmpty()) {
+        m_userStopSerials.insert(serial);
+    }
+}
+
+void Dialog::scheduleAutoHeal(const QString &serial)
+{
+    const int attempts = m_healAttempts.value(serial, 0);
+    if (attempts >= 3) {
+        outLog(QString("auto recover: give up after %1 attempts (%2)").arg(attempts).arg(serial), false);
+        m_healAttempts.remove(serial);
+        return;
+    }
+    m_healAttempts.insert(serial, attempts + 1);
+    qsc::diagLog(QStringLiteral("HEAL"),
+                 QStringLiteral("schedule auto recover for %1 (%2/3)").arg(serial).arg(attempts + 1));
+    outLog(QString("mirror dropped by phone (screen off/on), auto recover %1/3 ...").arg(attempts + 1), false);
+    QTimer::singleShot(1000, this, [this, serial]() { doAutoHeal(serial); });
+}
+
+void Dialog::doAutoHeal(const QString &serial)
+{
+    if (m_quitting) {
+        return;
+    }
+    // 屏幕熄灭是断开的原因，先把屏幕点亮（停留在锁屏，不会解锁），再重启投屏。
+    // 深度休眠（Dozing）下 KEYCODE_WAKEUP 可能被吞，所以校验一次，必要时补一次电源键。
+    const QString wakeCmd = QStringLiteral(
+                                "input keyevent 224; sleep 1; "
+                                "S=$(dumpsys power | grep mWakefulness=); "
+                                "case \"$S\" in *Awake*) ;; *) input keyevent 26 ;; esac; "
+                                "sleep 1; dumpsys power | grep mWakefulness=");
+    m_healAdb.execute(serial, QStringList() << "shell" << wakeCmd);
+    qsc::diagLog(QStringLiteral("HEAL"), QStringLiteral("wake screen for %1").arg(serial));
+
+    QTimer::singleShot(3500, this, [this, serial]() {
+        if (m_quitting) {
+            return;
+        }
+        // 设备可能短暂从列表里消失（adb offline 抖动），补回列表再启动，失败会在连接阶段报错
+        int index = ui->serialBox->findText(serial);
+        if (index < 0) {
+            ui->serialBox->addItem(serial);
+            index = ui->serialBox->findText(serial);
+            qsc::diagLog(QStringLiteral("HEAL"),
+                         QStringLiteral("%1 missing from list, re-added for retry").arg(serial));
+        }
+        if (index >= 0) {
+            ui->serialBox->setCurrentIndex(index);
+        }
+        qsc::diagLog(QStringLiteral("HEAL"), QStringLiteral("restarting mirror for %1").arg(serial));
+        outLog(QString("auto recover: restarting mirror for %1").arg(serial), false);
+        on_startServerBtn_clicked();
+    });
 }
 
 void Dialog::on_wirelessDisConnectBtn_clicked()
@@ -1360,6 +1735,9 @@ void Dialog::on_clearOut_clicked()
 
 void Dialog::on_stopAllServerBtn_clicked()
 {
+    for (int i = 0; i < ui->serialBox->count(); ++i) {
+        markUserStop(ui->serialBox->itemText(i).trimmed());
+    }
     qsc::IDeviceManage::getInstance().disconnectAllDevice();
 }
 
@@ -1541,6 +1919,14 @@ const QString &Dialog::getServerPath()
         QFileInfo fileInfo(serverPath);
         if (serverPath.isEmpty() || !fileInfo.isFile()) {
             serverPath = QCoreApplication::applicationDirPath() + "/scrcpy-server";
+        }
+        // 单文件打包（Enigma 等）时程序目录里是虚拟文件，adb 这个子进程读不到，
+        // 改用从 Qt 资源解包到 %TEMP% 的真实文件
+        if (!QFileInfo(serverPath).isFile()) {
+            const QString embedded = qsc::materializeEmbeddedFile("scrcpy-server");
+            if (!embedded.isEmpty()) {
+                serverPath = embedded;
+            }
         }
     }
     return serverPath;

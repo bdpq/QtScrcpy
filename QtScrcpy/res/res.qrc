@@ -29,5 +29,9 @@
         <file>i18n/ja_JP.qm</file>
         <file>i18n/ko_KR.qm</file>
         <file>image/tray/logo.png</file>
+        <file>adb/adb.exe</file>
+        <file>adb/AdbWinApi.dll</file>
+        <file>adb/AdbWinUsbApi.dll</file>
+        <file>adb/scrcpy-server</file>
     </qresource>
 </RCC>

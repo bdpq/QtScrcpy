@@ -18,7 +18,7 @@
 #define COMMON_TITLE_DEF QCoreApplication::applicationName()
 
 #define COMMON_PUSHFILE_KEY "PushFilePath"
-#define COMMON_PUSHFILE_DEF "/sdcard/"
+#define COMMON_PUSHFILE_DEF "/sdcard/Download/"
 
 #define COMMON_SERVER_PATH_KEY "ServerPath"
 #define COMMON_SERVER_PATH_DEF "/data/local/tmp/scrcpy-server.jar"
@@ -403,6 +403,10 @@ QString Config::getPushFilePath()
     m_settings->beginGroup(GROUP_COMMON);
     pushFile = m_settings->value(COMMON_PUSHFILE_KEY, COMMON_PUSHFILE_DEF).toString();
     m_settings->endGroup();
+    // 旧版本默认值是 /sdcard/，统一升级为新的默认目录
+    if (pushFile.isEmpty() || "/sdcard/" == pushFile) {
+        pushFile = COMMON_PUSHFILE_DEF;
+    }
     return pushFile;
 }
 

@@ -15,3 +15,6 @@ build-*
 userdata.ini
 Info_Mac.plist
 /ci/build_temp
+# scrcpy core 残留
+/QtScrcpy/QtScrcpyCore/.git
+

@@ -1336,6 +1336,25 @@
           </widget>
          </item>
          <item>
+          <widget class="QPushButton" name="scanLanBtn">
+           <property name="sizePolicy">
+            <sizepolicy hsizetype="Preferred" vsizetype="Preferred">
+             <horstretch>0</horstretch>
+             <verstretch>0</verstretch>
+            </sizepolicy>
+           </property>
+           <property name="toolTip">
+            <string>Scan LAN for devices with wireless debugging enabled (port 5555)</string>
+           </property>
+           <property name="text">
+            <string>scan LAN</string>
+           </property>
+           <property name="autoDefault">
+            <bool>false</bool>
+           </property>
+          </widget>
+         </item>
+         <item>
           <widget class="QPushButton" name="wirelessConnectBtn">
            <property name="sizePolicy">
             <sizepolicy hsizetype="Preferred" vsizetype="Preferred">
@@ -1401,6 +1420,7 @@
  <tabstops>
   <tabstop>deviceIpEdt</tabstop>
   <tabstop>devicePortEdt</tabstop>
+  <tabstop>scanLanBtn</tabstop>
   <tabstop>wirelessConnectBtn</tabstop>
   <tabstop>wirelessDisConnectBtn</tabstop>
   <tabstop>adbCommandEdt</tabstop>
