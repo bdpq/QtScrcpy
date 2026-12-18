@@ -25,8 +25,10 @@ public:
     // 直接弹出 APK 选择框开始安装（供主界面“install APK”快捷入口使用）
     void startInstall();
 
-private slots:
+public slots:
     void refreshPackages();
+
+private slots:
     void onAdbResult(qsc::AdbProcess::ADB_EXEC_RESULT result);
     void uninstallSelected();
     void chooseApk();

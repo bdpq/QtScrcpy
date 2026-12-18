@@ -27,6 +27,17 @@
 | `QtScrcpy/util/config.cpp` | 推送远端默认目录 `PushFilePath` 由 `/sdcard/` 改为 `/sdcard/Download/`，旧配置里的 `/sdcard/` 自动视作新默认 |
 | `QtScrcpy/res/res.qrc`、`res/adb/{adb.exe,AdbWinApi.dll,AdbWinUsbApi.dll,scrcpy-server}` | adb 三件套与 server 编进资源，供单文件版自解包 |
 
+### 1.2 代码审查修复（2026-12-18）
+
+| 文件 | 修复 |
+|---|---|
+| `QtScrcpy/main.cpp` | Qt 警告日志前缀 `[warring] ` → `[warning] `（拼写错误） |
+| `QtScrcpy/util/lanscanner.cpp` | `buildTargets` 网段过大回退分支的注释与实现不符，修正为「只扫描本机 IP」 |
+| `QtScrcpy/ui/appmanagerdialog.h`、`ui/dialog.cpp` | 修复「应用管理」打开后列表空白：将 `refreshPackages()` 提升为 public slot，主界面点击 app manager 时打开即自动加载应用列表 |
+| `QtScrcpy/ui/folderpushdialog.h` / `.cpp` | 修复进度探测无超时：新增 `QElapsedTimer`，`stat` 探测超过 5 秒未完成则强杀探测进程，避免进度条永久停滞 |
+
+以上改动已用 MinGW 工具链增量编译通过（`-Werror` 无警告），并已重新打包进单文件版。
+
 ## 二、编译环境（安装在 E 盘）
 
 - Qt 5.15.2 `mingw81_64`：`E:\QtEnv\5.15.2\mingw81_64`

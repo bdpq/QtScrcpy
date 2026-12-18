@@ -64,7 +64,8 @@ QList<quint32> LanScanner::buildTargets(const Network &net) const
     quint32 begin = network + 1;
     quint32 end = broadcast; // 不含
     if ((quint64)end - begin > 4096) {
-        begin = ip; // 网段过大时，仅扫描本机所在 IP 及其邻近地址意义有限，回退为只扫本机
+        // 网段过大时回退为只扫描本机 IP（end = ip + 1，循环不含 end）
+        begin = ip;
         end = ip + 1;
     }
     for (quint32 a = begin; a < end; ++a) {

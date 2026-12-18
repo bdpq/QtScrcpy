@@ -297,7 +297,7 @@ void myMessageOutput(QtMsgType type, const QMessageLogContext &context, const QS
         outputMsg.prepend("[info] ");
         break;
     case QtWarningMsg:
-        outputMsg.prepend("[warring] ");
+        outputMsg.prepend("[warning] ");
         break;
     case QtCriticalMsg:
         outputMsg.prepend("[critical] ");

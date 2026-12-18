@@ -537,6 +537,8 @@ void Dialog::on_appManagerBtn_clicked()
         return;
     }
     AppManagerDialog dialog(serial, this);
+    // 打开即自动加载应用列表，避免首次展示空白表格
+    dialog.refreshPackages();
     dialog.exec();
 }
 

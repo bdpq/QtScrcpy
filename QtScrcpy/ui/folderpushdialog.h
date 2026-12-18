@@ -2,6 +2,7 @@
 #define FOLDERPUSHDIALOG_H
 
 #include <QDialog>
+#include <QElapsedTimer>
 #include <QVector>
 
 #include "adbprocess.h"
@@ -86,6 +87,7 @@ private:
     qint64 m_bytesDone = 0;
     int m_fileIndex = 0;
     qint64 m_curFileRemoteBytes = 0;
+    QElapsedTimer m_probeElapsed;  // 探测计时，防止 stat 卡死导致进度停滞
 
     qsc::AdbProcess *m_adb = nullptr;    // 传输/命令
     qsc::AdbProcess *m_probe = nullptr;  // 轮询远端文件大小

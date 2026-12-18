@@ -388,10 +388,16 @@ void FolderPushDialog::pollProgress()
         return;
     }
     if (m_probe->isRuning()) {
+        // 探测超时保护：stat 命令超过 5 秒仍未返回则强杀，避免进度永久停滞
+        if (m_probeElapsed.isValid() && m_probeElapsed.elapsed() > 5000) {
+            m_probe->kill();
+            m_probeElapsed.invalidate();
+        }
         return;  // 上一次探测还没回来
     }
     const QString remote = m_files.at(m_fileIndex).remotePath;
     m_probe->execute(m_serial, QStringList() << "shell" << QString("stat -c %s '%1' 2>/dev/null").arg(remote));
+    m_probeElapsed.restart();
 }
 
 void FolderPushDialog::onProbeResult(qsc::AdbProcess::ADB_EXEC_RESULT result)
